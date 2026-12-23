@@ -147,7 +147,7 @@ def test_formula():
 def test_file_formats_and_resampling(tmp_path):
     csv = tmp_path / "w.csv"
     csv.write_text("time,volts\n0,0.5\n1,-2\n2,1\n")
-    src = make(ArbitraryFile, path=str(csv), column=2)
+    src = make(ArbitraryFile, path=str(csv), column=2, normalise=False)
     np.testing.assert_allclose(src.read(4), [0.5, -2, 1, 0.5])
     assert src.absolute and src.peak == 2
     npy = tmp_path / "w.npy"
@@ -159,6 +159,16 @@ def test_file_formats_and_resampling(tmp_path):
         make(ArbitraryFile, path=str(npy), column=2)
     with pytest.raises(WaveformError):
         make(ArbitraryFile)
+
+
+def test_every_waveform_is_silent_until_the_level_is_raised(tmp_path):
+    path = tmp_path / "w.csv"
+    path.write_text("5\n-5\n")
+    for label in SOURCES:
+        cfg = ChannelConfig(label, defaults(label))
+        if "path" in cfg.params:
+            cfg.params["path"] = str(path)
+        assert not ChannelSignal(cfg, FS, 10).read(20_000).any(), label
 
 
 def test_limit_is_enforced():

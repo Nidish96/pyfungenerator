@@ -41,7 +41,9 @@ Phase noise is cos(x), where x follows the SDE dx = Ω dt + ν dW and W is a uni
 Enter Ω as Ω/2π in Hz. Enter the bandwidth either as ν (rad/√s) or as the −3 dB full width of the
 spectral line, which is ν²/2π in Hz.
 
-Level is peak or RMS. Arbitrary waveforms are output directly in volts unless "Scale to level" is on.
+Level is peak or RMS, and starts at 0 V on every channel, so nothing is output until you raise it.
+Arbitrary waveforms are scaled to Level too, unless you switch "Scale to level" off to output their
+values directly in volts.
 
 ## Controls
 

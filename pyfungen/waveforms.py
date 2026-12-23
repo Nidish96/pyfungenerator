@@ -534,9 +534,9 @@ def evaluate(expr, t):
         raise WaveformError(f"Formula: {exc}") from None
 
 
-NORMALISE = Param("normalise", "Scale to level", False, "bool",
-                  tip="Off: values are output directly in volts and Level is ignored.\n"
-                      "On: the waveform is scaled to the Level setting.")
+NORMALISE = Param("normalise", "Scale to level", True, "bool",
+                  tip="On: the waveform is scaled to the Level setting.\n"
+                      "Off: values are output directly in volts and Level is ignored.")
 
 
 class ArbitraryFormula(_Table):
@@ -671,7 +671,7 @@ def defaults(label):
 class ChannelConfig:
     waveform: str = Sine.label
     params: dict = field(default_factory=lambda: defaults(Sine.label))
-    level: float = 1.0
+    level: float = 0.0  # V; nothing is output until the user raises it
     level_is_rms: bool = False
     offset: float = 0.0
 

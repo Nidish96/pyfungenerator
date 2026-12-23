@@ -161,11 +161,14 @@ class ChannelEditor(QGroupBox):
         self.remembered = {}  # (channel, waveform) -> params
         self.waveform = QComboBox()
         self.waveform.addItems(SOURCES)
-        self.level = float_box(1, 0, 100, "V")
+        self.level = float_box(0, 0, 100, "V")
         self.level_kind = QComboBox()
         self.level_kind.addItems(["peak", "RMS"])
         self.level_kind.setToolTip("For burst random and burst chirp, RMS is that of the burst")
         self.offset = float_box(0, -100, 100, "V")
+        for box in (self.level, self.offset):  # adaptive steps would be tiny around zero
+            box.setStepType(QDoubleSpinBox.StepType.DefaultStepType)
+            box.setSingleStep(0.1)
         level_row = QHBoxLayout()
         level_row.addWidget(self.level, 1)
         level_row.addWidget(self.level_kind)
@@ -734,6 +737,8 @@ class MainWindow(QMainWindow):
             return
         self.info.setText(f"{ch.name}: peak ≤ {sig.peak:.4g} V, "
                           f"level {sig.rms:.4g} V RMS (without offset)")
+        if sig.peak == 0:
+            self.info.setText(f"{ch.name}: level is 0 V. Raise Level to get an output.")
         if self._live_index() is None:
             n = min(max(int(self.window.value() * fs), 32768), 1_000_000)
             self._draw(sig.read(n), fs, ch.name, live=False)
