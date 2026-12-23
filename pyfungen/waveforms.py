@@ -220,45 +220,43 @@ class NarrowBand(Source):
 
 
 class PhaseNoise(Source):
+    """cos(x) with dx = Omega dt + nu dW, W a unit Wiener process, x(0) = 0.
+
+    The spectrum is a Lorentzian line at Omega whose full width at -3 dB is
+    nu^2 rad/s, i.e. nu^2 / (2 pi) Hz. The SDE is sampled exactly, without
+    discretisation error, because its increments are Gaussian.
+    """
+
     label = "Phase noise"
-    LORENTZ, LIMITED = "Random walk (Lorentzian)", "Band-limited phase"
+    WIDTH, NU = "−3 dB width", "ν"
     PARAMS = (
-        Param("center", "Center frequency", 100.0, unit="Hz"),
-        Param("bw", "Bandwidth", 5.0, unit="Hz",
-              tip="Random walk: −3 dB full width of the spectral line.\n"
-                  "Band-limited phase: highest frequency in the phase modulation."),
-        Param("model", "Phase model", LORENTZ, "choice", choices=(LORENTZ, LIMITED)),
-        Param("dev", "RMS phase deviation", 45.0, hi=3600, unit="°",
-              when=("model", LIMITED)),
+        Param("center", "Center frequency Ω/2π", 100.0, unit="Hz"),
+        Param("given", "Bandwidth given as", WIDTH, "choice", choices=(WIDTH, NU),
+              tip="cos(x) with dx = Ω dt + ν dW.\n−3 dB width in Hz = ν² / 2π"),
+        Param("bw", "Bandwidth (−3 dB)", 5.0, unit="Hz", when=("given", WIDTH),
+              tip="Full width of the spectral line; ν = √(2π · bandwidth)"),
+        Param("nu", "ν", 5.6, hi=1e4, unit="rad/√s", when=("given", NU),
+              tip="−3 dB width in Hz = ν² / 2π"),
         _seed_param(),
     )
     rms = 1 / math.sqrt(2)
 
-    def __init__(self, fs, center, bw, model, dev, seed):
+    def __init__(self, fs, center, given, bw, nu, seed):
         _check_freq(center, fs, "Center frequency")
-        if bw <= 0:
-            raise WaveformError("Bandwidth must be above 0")
-        if center + bw / 2 >= fs / 2:
+        if given == self.WIDTH:
+            nu = math.sqrt(TWO_PI * bw)
+        if center + nu * nu / TWO_PI / 2 >= fs / 2:
             raise WaveformError("Band extends past half the sample rate")
-        self.step, self.cycles = center / fs, 0.0
         self.rng = _rng(seed)
-        self.walk = 0.0
-        # A Wiener phase with E[dphi^2] = 2*pi*bw*dt has a Lorentzian line of FWHM bw.
-        self.sigma = math.sqrt(TWO_PI * bw / fs)
-        self.lp = None
-        if model == self.LIMITED:
-            self.lp = _LowpassGaussian(fs, bw, 1, self.rng)
-            self.dev = math.radians(dev)
+        self.drift = TWO_PI * center / fs  # Omega dt
+        self.sigma = nu / math.sqrt(fs)  # nu sqrt(dt)
+        self.x = 0.0
 
     def read(self, n):
-        a = TWO_PI * (self.cycles + self.step * np.arange(n))
-        self.cycles = (self.cycles + self.step * n) % 1.0
-        if self.lp:
-            return np.sin(a + self.dev * self.lp.read(n)[0])
-        steps = self.walk + np.cumsum(self.rng.standard_normal(n)) * self.sigma
-        phi = np.concatenate(([self.walk], steps[:-1]))
-        self.walk = steps[-1] % TWO_PI
-        return np.sin(a + phi)
+        steps = np.cumsum(self.drift + self.sigma * self.rng.standard_normal(n))
+        x = self.x + np.concatenate(([0.0], steps[:-1]))
+        self.x = (self.x + steps[-1]) % TWO_PI
+        return np.cos(x)
 
 
 class _Legs(Source):

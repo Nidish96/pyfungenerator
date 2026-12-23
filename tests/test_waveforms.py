@@ -112,6 +112,20 @@ def test_phase_noise_is_constant_envelope_with_specified_linewidth():
         assert p[f == edge][0] / top == pytest.approx(0.5, abs=0.07)
 
 
+def test_phase_noise_follows_the_sde():
+    nu, dt = 8.0, 1 / FS
+    kw = dict(center=100, given=PhaseNoise.NU, nu=nu, seed=5)
+    np.testing.assert_allclose(  # nu = 0 leaves cos(Omega t)
+        make(PhaseNoise, **{**kw, "nu": 0.0}).read(500),
+        np.cos(2 * np.pi * 100 * np.arange(500) * dt), atol=1e-9)
+    # E[cos x(t)] = exp(-nu^2 t / 2) cos(Omega t), over an ensemble started at x = 0
+    y = np.mean([make(PhaseNoise, **{**kw, "seed": s}).read(401) for s in range(1, 8001)], axis=0)
+    t = np.arange(401) * dt
+    np.testing.assert_allclose(y, np.exp(-nu**2 * t / 2) * np.cos(2 * np.pi * 100 * t), atol=0.04)
+    same = make(PhaseNoise, center=100, bw=nu**2 / (2 * np.pi), seed=5).read(1000)
+    np.testing.assert_allclose(make(PhaseNoise, **kw).read(1000), same, atol=1e-9)
+
+
 def test_formula():
     y = make(ArbitraryFormula, expr="where(t < 0.5, 2*t, -1)", length=1).read(10_000)
     assert y[2500] == pytest.approx(0.5) and y[7500] == -1

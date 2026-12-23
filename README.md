@@ -24,13 +24,13 @@ All ticked channels run in one task at one sample rate, each with its own wavefo
 | Sine sweep | Hz/s or oct/min, one way or up and back, phase-continuous |
 | Burst random | Gaussian or uniform, new noise in each burst |
 | Narrow-band random | center frequency and −3 dB bandwidth |
-| Phase noise | constant-amplitude sine with random phase, see below |
+| Phase noise | cos(x) with dx = Ω dt + ν dW, see below |
 | Arbitrary (file) | CSV / TXT / NPY / WAV, optionally resampled |
 | Arbitrary (formula) | e.g. `exp(-5*t)*sin(2*pi*50*t)` |
 
-Phase noise has two models. *Random walk* gives a Lorentzian line whose −3 dB full width is the
-bandwidth. *Band-limited phase* modulates the phase with Gaussian noise from 0 Hz up to the
-bandwidth, with the RMS deviation you choose.
+Phase noise is cos(x), where x follows the SDE dx = Ω dt + ν dW and W is a unit Wiener process.
+Enter Ω as Ω/2π in Hz. Enter the bandwidth either as ν (rad/√s) or as the −3 dB full width of the
+spectral line, which is ν²/2π in Hz.
 
 Level is peak or RMS. Arbitrary waveforms are output directly in volts unless "Scale to level" is on.
 
