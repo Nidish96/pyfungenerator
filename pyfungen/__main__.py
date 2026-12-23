@@ -21,8 +21,11 @@ def main():
     window = MainWindow(SimBackend() if args.sim else NIBackend(),
                         QSettings("pyfungen", "pyfungen"))
     window.show()
-    # Ctrl+C in the terminal closes the window normally, so the outputs get zeroed.
-    signal.signal(signal.SIGINT, lambda *_: window.close())
+    # Ctrl+C, closing the terminal (SIGHUP) or a polite kill (SIGTERM) close the window
+    # normally, so the outputs get zeroed.
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: window.close())
     tick = QTimer(interval=200)  # lets Python see the signal while Qt is idle
     tick.timeout.connect(lambda: None)
     tick.start()

@@ -7,13 +7,16 @@ name = "pyfungen"
 version = "0.1.0"
 description = "Arbitrary waveform generator GUI for NI cDAQ analog output modules"
 requires-python = ">=3.10"
-dependencies = ["nidaqmx>=1.0", "PySide6>=6.5", "pyqtgraph>=0.13.4", "numpy>=1.24", "scipy>=1.10"]
+dynamic = ["dependencies"]
 
 [project.optional-dependencies]
 test = ["pytest"]
 
 [project.scripts]
 pyfungen = "pyfungen.__main__:main"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools]
 packages = ["pyfungen"]
