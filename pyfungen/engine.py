@@ -21,7 +21,7 @@ HISTORY = 5.0  # s of output kept for display
 class RunSettings:
     rate: float = 10_000.0
     ramp: float = 0.1  # s, fade in / out / between settings
-    latency: float = 0.5  # s of signal kept queued ahead of the output
+    latency: float = 0.25  # s of signal kept queued ahead of the output
     block: int = 0  # samples per channel generated and written at a time; 0 = automatic
 
     def sizes(self):
@@ -46,7 +46,7 @@ class Engine:
         self._recent = deque()  # last few seconds of blocks written, each (channels, n)
         self._thread = None
         self._lock = threading.Lock()
-        self._pending = None
+        self._pending = {}  # channel index -> ChannelSignal to change to
         self._stop, self._abort = threading.Event(), threading.Event()
 
     @property
@@ -58,20 +58,26 @@ class Engine:
             raise RuntimeError("Output is already running")
         self._stop.clear()
         self._abort.clear()
-        self._pending = None
+        self._pending = {}
         self._recent = deque()
         self.rate = 0.0
         self.channels, self.limits, self.settings = list(channels), list(limits), settings
+        self._configs = list(configs)
         self._set_state(STARTING)
         self._thread = threading.Thread(
             target=self._run, args=(list(configs),), name="ao-stream", daemon=True)
         self._thread.start()
 
     def update(self, configs):
-        """Crossfade a running output to new settings. Raises WaveformError if invalid."""
-        program = self._program(configs)
+        """Change a running output smoothly to new settings; unchanged channels are untouched.
+
+        Raises WaveformError, changing nothing, if any of the settings are invalid.
+        """
+        new = {i: ChannelSignal(cfg, self.rate, self.limits[i])
+               for i, cfg in enumerate(configs) if cfg != self._configs[i]}
+        self._configs = list(configs)
         with self._lock:
-            self._pending = program
+            self._pending.update(new)
 
     def stop(self, fade=True):
         """Request a stop; ``fade=False`` skips the ramp and drops queued samples."""
@@ -174,9 +180,8 @@ class Engine:
                     self._set_state(STOPPING)
                 else:
                     with self._lock:
-                        new, self._pending = self._pending, None
-                    if new is not None:
-                        sig = Crossfade(sig, new, n_fade)
+                        new, self._pending = self._pending, {}
+                    program.change(new, n_fade)
             elif done >= end:
                 return
 

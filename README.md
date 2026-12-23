@@ -18,7 +18,8 @@ Add `--sim` (`run.bat --sim`, `./run.sh --sim`) to try it without hardware or dr
 
 On Debian or Ubuntu you may also need `sudo apt install python3-venv libxcb-cursor0`.
 
-Tick the channels to drive, select a channel to edit its waveform, and press Start.
+Click a channel to edit its waveform, tick it to output it, and press Start. Ticking a channel also
+selects it for editing; the panel below the list always names the channel you are editing.
 All ticked channels run in one task at one sample rate, each with its own waveform.
 
 ## Waveforms
@@ -52,7 +53,11 @@ Level is peak or RMS. Arbitrary waveforms are output directly in volts unless "S
 - **Stop now**: same, without the ramp; queued samples are dropped.
 - **Restart**: Stop, then Start from the beginning.
 - **Reset**: Stop, clear errors, look for channels again, write 0 V to the ticked channels.
-- **Apply changes**: crossfades the running output to the edited settings. Edits do nothing until then.
+- **Live changes** (on by default): edits reach the running output at once, or on Enter for typed
+  values, after the buffer time. Level, offset and the frequencies of sine, narrow-band random and
+  phase noise glide over the ramp time without interrupting the waveform. Other settings start that
+  channel's waveform over, crossfaded. Other channels are not disturbed. Switch it off to collect
+  several edits and send them together with **Apply changes**.
 
 The task is also cleared and the outputs zeroed when the window is closed, a single-shot waveform
 ends, or an error occurs. If zeroing fails, the GUI says so.

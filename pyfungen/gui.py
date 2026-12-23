@@ -5,10 +5,10 @@ import copy
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QLocale, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QLocale, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QSpinBox, QSplitter,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 from scipy import signal
@@ -31,7 +31,40 @@ def float_box(value, lo, hi, unit="", tip="", decimals=4):
     if unit:
         box.setSuffix(f" {unit}")
     box.setToolTip(tip)
+    box.setKeyboardTracking(False)  # typed values count once complete: on Enter or leaving
     return box
+
+
+class WheelGuard(QObject):
+    """Ignores the mouse wheel over a field unless it was clicked first.
+
+    Otherwise scrolling past a field would change a live output.
+    """
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.Wheel and not widget.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+    def protect(self, parent):
+        for kind in (QAbstractSpinBox, QComboBox):
+            for w in parent.findChildren(kind):
+                w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                w.installEventFilter(self)
+
+
+def summary(cfg):
+    """One line for the channel list, e.g. "Sine 100 Hz, 1 V peak"."""
+    p = cfg.params
+    text = cfg.waveform
+    if "f0" in p:
+        text += f" {p['f0']:g}–{p['f1']:g} Hz"
+    elif "freq" in p or "center" in p:
+        text += f" {p.get('freq', p.get('center')):g} Hz"
+    if p.get("normalise", True):
+        text += f", {cfg.level:g} V {'RMS' if cfg.level_is_rms else 'peak'}"
+    return text
 
 
 class ParamForm(QWidget):
@@ -63,6 +96,7 @@ class ParamForm(QWidget):
             w = QSpinBox()
             w.setRange(int(p.lo), int(p.hi))
             w.setValue(value)
+            w.setKeyboardTracking(False)
             w.valueChanged.connect(lambda v: self._set(p, v))
         elif p.kind == "choice":
             w = QComboBox()
@@ -75,13 +109,13 @@ class ParamForm(QWidget):
             w.toggled.connect(lambda v: self._set(p, v))
         elif p.kind == "text":
             w = QLineEdit(value)
-            w.textChanged.connect(lambda v: self._set(p, v))
+            w.editingFinished.connect(lambda: self._set(p, w.text()))
         else:  # file
             w = QWidget()
             row = QHBoxLayout(w)
             row.setContentsMargins(0, 0, 0, 0)
             edit, browse = QLineEdit(value), QToolButton(text="Browse…")
-            edit.textChanged.connect(lambda v: self._set(p, v))
+            edit.editingFinished.connect(lambda: self._set(p, edit.text()))
 
             def pick():
                 path, _ = QFileDialog.getOpenFileName(
@@ -89,6 +123,7 @@ class ParamForm(QWidget):
                     "Waveforms (*.csv *.txt *.dat *.npy *.wav);;All files (*)")
                 if path:
                     edit.setText(path)
+                    self._set(p, path)
             browse.clicked.connect(pick)
             row.addWidget(edit)
             row.addWidget(browse)
@@ -96,6 +131,8 @@ class ParamForm(QWidget):
         return w
 
     def _set(self, p, value):
+        if value == self.values[p.name]:
+            return
         self.values[p.name] = value
         self._update_visibility()
         self.changed.emit()
@@ -110,9 +147,16 @@ class ChannelEditor(QGroupBox):
     """Waveform settings of the selected channel."""
 
     changed = Signal()
+    enabled_toggled = Signal(bool)
 
     def __init__(self):
-        super().__init__("Waveform")
+        super().__init__("Editing")
+        self.wheel_guard = WheelGuard(self)
+        self.heading = QLabel()
+        self.heading.setStyleSheet("font-size:15px;font-weight:bold")
+        self.enabled_box = QCheckBox("Output this channel")
+        self.enabled_box.setToolTip("Same as the tick in the channel list")
+        self.enabled_box.clicked.connect(self.enabled_toggled)
         self.cfg = None
         self.remembered = {}  # (channel, waveform) -> params
         self.waveform = QComboBox()
@@ -127,6 +171,10 @@ class ChannelEditor(QGroupBox):
         level_row.addWidget(self.level_kind)
 
         self.box = QVBoxLayout(self)
+        head = QHBoxLayout()
+        head.addWidget(self.heading, 1)
+        head.addWidget(self.enabled_box)
+        self.box.addLayout(head)
         top = QFormLayout()
         self.description = QLabel(wordWrap=True)
         top.addRow("Type", self.waveform)
@@ -144,7 +192,7 @@ class ChannelEditor(QGroupBox):
 
     def edit(self, name, cfg):
         self.name, self.cfg = name, None  # no write-back while the widgets are filled
-        self.setTitle(f"Waveform on {name}")
+        self.heading.setText(name)
         self.waveform.setCurrentText(cfg.waveform)
         self.level.setValue(cfg.level)
         self.level_kind.setCurrentIndex(int(cfg.level_is_rms))
@@ -160,7 +208,8 @@ class ChannelEditor(QGroupBox):
         self.form = ParamForm(SOURCES[self.cfg.waveform].PARAMS, self.cfg.params)
         self.form.changed.connect(self._params_changed)
         self.description.setText(SOURCES[self.cfg.waveform].description)
-        self.box.insertWidget(1, self.form)
+        self.box.insertWidget(2, self.form)
+        self.wheel_guard.protect(self)
         self._update_level_enabled()
 
     def _update_level_enabled(self):
@@ -295,13 +344,20 @@ class MainWindow(QMainWindow):
             "Stop if running, clear errors, look for channels again and write 0 V to the ticked "
             "channels.\nThis does not reset the DAQ device, so other programs are unaffected.")
         self.abort_btn.setToolTip("Drop queued output and go straight to 0 V")
-        self.apply_btn.setToolTip("Crossfade the running output to the edited settings")
+        self.apply_btn.setToolTip("Send the edited settings to the running output")
+        self.live_box = QCheckBox("Live changes")
+        self.live_box.setChecked(True)
+        self.live_box.setToolTip(
+            "On: edits reach the running output at once (typed values on Enter).\n"
+            "Off: edits wait until you press Apply changes.")
+        self.live_box.toggled.connect(self._edited)
         self.state_label = QLabel()
         bar = QHBoxLayout()
         for b in (self.start_btn, self.stop_btn, self.restart_btn, self.reset_btn,
                   self.apply_btn, self.abort_btn):
             b.setMinimumHeight(34)
             bar.addWidget(b)
+        bar.addWidget(self.live_box)
         bar.addStretch(1)
         bar.addWidget(self.state_label)
         self.theme_box = QComboBox()
@@ -316,8 +372,8 @@ class MainWindow(QMainWindow):
         self.error_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.error_label.hide()
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Channel", "Module", "Waveform"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["On", "Channel", "Waveform", "Module"])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -326,8 +382,9 @@ class MainWindow(QMainWindow):
             QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.currentCellChanged.connect(self._select)
+        self.table.itemChanged.connect(self._ticks_changed)
         self.copy_btn = QPushButton("Copy waveform to all ticked", clicked=self.copy_to_ticked)
-        chan_box = QGroupBox("Output channels (tick to use, select to edit)")
+        chan_box = QGroupBox("Channels: click one to edit it, tick to output it")
         lay = QVBoxLayout(chan_box)
         lay.addWidget(self.table)
         lay.addWidget(self.copy_btn)
@@ -337,10 +394,10 @@ class MainWindow(QMainWindow):
         self.limit = float_box(10, 0.001, 100, "V", decimals=3,
                                tip="Settings whose peak exceeds ± this value are refused")
         self.ramp = float_box(0.1, 0, 60, "s", decimals=3,
-                              tip="Fade in, fade out, and crossfade when applying changes.\n"
+                              tip="Fade in, fade out, and time taken by changes while running.\n"
                                   "Set 0 to play single-shot waveforms with an unmodified start.")
-        self.latency = float_box(0.5, 0.05, 10, "s", decimals=2,
-                                 tip="Signal queued ahead of the output. Stop and Apply take "
+        self.latency = float_box(0.25, 0.05, 10, "s", decimals=2,
+                                 tip="Signal queued ahead of the output. Stop and changes take "
                                      "effect after this delay.\nRaise it if you get underflow "
                                      "errors.")
         self.block = QSpinBox()
@@ -366,6 +423,9 @@ class MainWindow(QMainWindow):
 
         self.editor = ChannelEditor()
         self.editor.changed.connect(self._edited)
+        self.editor.enabled_toggled.connect(self._set_current_ticked)
+        self.wheel_guard = WheelGuard(self)
+        self.wheel_guard.protect(out_box)
 
         left = QWidget()
         lay = QVBoxLayout(left)
@@ -446,12 +506,14 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(len(self.channels))
         for i, ch in enumerate(self.channels):
             self.configs.setdefault(ch.name, ChannelConfig())
-            item = QTableWidgetItem(ch.name)
+            item = QTableWidgetItem()
             item.setCheckState(Qt.CheckState.Checked if ch.name in ticked
                                else Qt.CheckState.Unchecked)
             self.table.setItem(i, 0, item)
-            self.table.setItem(i, 1, QTableWidgetItem(f"{ch.module}, ±{ch.vmax:.3g} V"))
+            self.table.setItem(i, 1, QTableWidgetItem(ch.name))
             self.table.setItem(i, 2, QTableWidgetItem())
+            self.table.setItem(i, 3, QTableWidgetItem(f"{ch.module}, ±{ch.vmax:.3g} V"))
+        self.last_ticks = self.ticked_names()
         self._refresh_summaries()
         self.table.blockSignals(False)
         self.editor.setEnabled(bool(self.channels))
@@ -478,9 +540,23 @@ class MainWindow(QMainWindow):
             self.editor.edit(name, self.configs[name])
             self._edited()
 
+    def _ticks_changed(self, item):
+        """Ticking or unticking a channel also makes it the one being edited."""
+        ticks = self.ticked_names()
+        if item.column() == 0 and ticks != self.last_ticks:
+            self.last_ticks = ticks
+            self.table.setCurrentCell(item.row(), 1)
+            self._edited()
+
+    def _set_current_ticked(self, on):
+        self.table.item(self.table.currentRow(), 0).setCheckState(
+            Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
     def _refresh_summaries(self):
         for i, ch in enumerate(self.channels):
-            self.table.item(i, 2).setText(self.configs[ch.name].waveform)
+            self.table.item(i, 2).setText(summary(self.configs[ch.name]))
+        ch = self._current()
+        self.editor.enabled_box.setChecked(ch is not None and ch.name in self.ticked_names())
 
     def copy_to_ticked(self):
         source = self._current()
@@ -509,10 +585,12 @@ class MainWindow(QMainWindow):
     def start(self):
         if self.engine.busy:
             return
+        if self.focusWidget():
+            self.focusWidget().clearFocus()  # take in a value still being typed
         self._clear_error()
         chans = self.ticked()
         if not chans:
-            return self._show_error("Tick at least one channel first.")
+            return self._show_error("Tick at least one channel to output first.")
         rate = self.rate.value()
         configs = [copy.deepcopy(self.configs[ch.name]) for ch in chans]
         limits = [self._limit(ch) for ch in chans]
@@ -567,7 +645,7 @@ class MainWindow(QMainWindow):
         try:
             self.engine.update(configs)
         except WaveformError as exc:
-            return self._show_error(str(exc))
+            return self._show_error(f"{exc}. The output keeps its previous settings.")
         self.applied = configs
         self._clear_error()
         self._update_buttons()
@@ -588,6 +666,8 @@ class MainWindow(QMainWindow):
         state = self.engine.state
         self._show_state()
         self._update_buttons()
+        if state == RUNNING:
+            self._edited()  # pick up edits made while it was starting
         if state == IDLE:
             self.live_timer.stop()
             self._edited()
@@ -603,9 +683,9 @@ class MainWindow(QMainWindow):
         self.start_btn.setEnabled(idle)
         self.stop_btn.setEnabled(not idle)
         self.abort_btn.setEnabled(not idle)
-        dirty = (state == RUNNING
-                 and [self.configs[n] for n in self.running_names] != self.applied)
-        self.apply_btn.setEnabled(dirty)
+        self.apply_btn.setVisible(not self.live_box.isChecked())
+        self.apply_btn.setEnabled(self._unapplied())
+        self.editor.enabled_box.setEnabled(idle)
         # The hardware task is fixed while running; only waveforms can change.
         for w in (self.rate, self.limit, self.ramp, self.latency, self.block):
             w.setEnabled(idle)
@@ -613,6 +693,10 @@ class MainWindow(QMainWindow):
             item = self.table.item(i, 0)
             flags = item.flags() | Qt.ItemFlag.ItemIsUserCheckable
             item.setFlags(flags if idle else flags & ~Qt.ItemFlag.ItemIsUserCheckable)
+
+    def _unapplied(self):
+        return (self.engine.state == RUNNING
+                and [self.configs[n] for n in self.running_names] != self.applied)
 
     def _show_error(self, message):
         self.after_stop = None  # never restart automatically after a failure
@@ -625,6 +709,11 @@ class MainWindow(QMainWindow):
     def _edited(self, *_):
         self._refresh_summaries()
         self._update_buttons()
+        if self.engine.state == RUNNING and self.live_box.isChecked():
+            if self._unapplied():
+                self.apply()
+            else:
+                self._clear_error()  # an invalid value has been put back
         self.preview_timer.start()
 
     def _live_index(self):
@@ -662,6 +751,8 @@ class MainWindow(QMainWindow):
         t = np.arange(len(part)) / fs
         kind = "output" if live else "preview"
         self.time_plot.show_data(t, part, f"{name} {kind}")
+        if live:
+            y = y[-max(8192, int(fs)):]  # recent only, so changes show up promptly
         if len(y) >= 64:
             f, p = signal.welch(y, fs, nperseg=min(len(y), 8192))
             self.psd_plot.show_data(f[1:], 10 * np.log10(p[1:] + 1e-14), f"{name} {kind} spectrum")
