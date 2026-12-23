@@ -117,7 +117,7 @@ class Carrier:
 class Source:
     label = ""
     LIVE: tuple = ()  # parameters that retune() can change without starting over
-    description = ""  # one or two sentences shown under the waveform type
+    description = ""  # one or two sentences shown when hovering over the waveform type
     PARAMS: tuple = ()
     peak = 1.0
     rms = 1.0

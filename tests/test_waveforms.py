@@ -38,6 +38,10 @@ def test_rms_level(label):
         cfg.params["normalise"] = True
     if "burst" in cfg.params:
         cfg.params["burst"] = 100.0
+    if "seed" in cfg.params:
+        cfg.params["seed"] = 1
+    if label == NarrowBand.label:
+        cfg.params.update(center=1000.0, bw=200.0)  # enough bandwidth to average well
     y = ChannelSignal(cfg, FS, 10).read(600_000)
     assert np.sqrt(np.mean(y**2)) == pytest.approx(0.5, rel=0.05)
 

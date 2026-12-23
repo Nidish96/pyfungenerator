@@ -160,7 +160,11 @@ class ChannelEditor(QGroupBox):
         self.cfg = None
         self.remembered = {}  # (channel, waveform) -> params
         self.waveform = QComboBox()
-        self.waveform.addItems(SOURCES)
+        for i, (label, source) in enumerate(SOURCES.items()):
+            self.waveform.addItem(label)
+            # As a paragraph, because Qt only wraps tooltips that are rich text.
+            self.waveform.setItemData(i, f"<p>{source.description}</p>",
+                                      Qt.ItemDataRole.ToolTipRole)
         self.level = float_box(0, 0, 100, "V")
         self.level_kind = QComboBox()
         self.level_kind.addItems(["peak", "RMS"])
@@ -179,9 +183,8 @@ class ChannelEditor(QGroupBox):
         head.addWidget(self.enabled_box)
         self.box.addLayout(head)
         top = QFormLayout()
-        self.description = QLabel(wordWrap=True)
         top.addRow("Type", self.waveform)
-        top.addRow(self.description)
+        self.type_label = top.labelForField(self.waveform)
         top.addRow("Level", level_row)
         top.addRow("DC offset", self.offset)
         self.box.addLayout(top)
@@ -210,7 +213,9 @@ class ChannelEditor(QGroupBox):
             self.form.deleteLater()
         self.form = ParamForm(SOURCES[self.cfg.waveform].PARAMS, self.cfg.params)
         self.form.changed.connect(self._params_changed)
-        self.description.setText(SOURCES[self.cfg.waveform].description)
+        tip = self.waveform.currentData(Qt.ItemDataRole.ToolTipRole)
+        self.waveform.setToolTip(tip)
+        self.type_label.setToolTip(tip)
         self.box.insertWidget(2, self.form)
         self.wheel_guard.protect(self)
         self._update_level_enabled()
