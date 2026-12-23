@@ -128,7 +128,9 @@ class ChannelEditor(QGroupBox):
 
         self.box = QVBoxLayout(self)
         top = QFormLayout()
+        self.description = QLabel(wordWrap=True)
         top.addRow("Type", self.waveform)
+        top.addRow(self.description)
         top.addRow("Level", level_row)
         top.addRow("DC offset", self.offset)
         self.box.addLayout(top)
@@ -157,6 +159,7 @@ class ChannelEditor(QGroupBox):
             self.form.deleteLater()
         self.form = ParamForm(SOURCES[self.cfg.waveform].PARAMS, self.cfg.params)
         self.form.changed.connect(self._params_changed)
+        self.description.setText(SOURCES[self.cfg.waveform].description)
         self.box.insertWidget(1, self.form)
         self._update_level_enabled()
 
