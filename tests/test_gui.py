@@ -5,8 +5,10 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QDeadlineTimer, QEventLoop, QSettings, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QDeadlineTimer, QEventLoop, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox
 
 from pyfungen import theme
 from pyfungen.daq import SimBackend
@@ -47,10 +49,12 @@ def test_run_cycle(win):
     win.start()
     spin(win, lambda: win.stop_btn.isEnabled() and win.engine.state == RUNNING)
     assert not win.error_label.isVisible() and not win.apply_btn.isEnabled()
+    win.live_box.setChecked(False)
     win.editor.level.setValue(2)
-    assert win.apply_btn.isEnabled()
+    assert win.apply_btn.isVisible() and win.apply_btn.isEnabled()
     win.apply()
-    spin(win, lambda: abs(win.engine.recent(0)).max() > 1.9)
+    spin(win, lambda: abs(win.engine.recent(1)).max() > 1.9)  # the one ticked last
+    assert abs(win.engine.recent(0)).max() <= 1
     first = win.engine._thread
     win.restart()
     spin(win, lambda: win.engine._thread is not first and win.engine.state == RUNNING)
@@ -83,6 +87,7 @@ def test_channels_keep_separate_settings(win):
     win.table.setCurrentCell(0, 0)
     assert win.editor.waveform.currentText() == "Chirp"
     tick(win, 1, 2)
+    win.table.setCurrentCell(0, 1)
     win.copy_to_ticked()
     assert [c.waveform for c in win.configs.values()] == ["Chirp"] * 3 + ["Sine"]
 
@@ -113,6 +118,53 @@ def test_rate_and_block_size_reach_the_engine(win):
     spin(win, lambda: win.engine.state == RUNNING and len(win.engine._recent))
     assert win.engine.rate == 20_000 and win.engine._recent[0].shape == (1, 500)
     assert not win.block.isEnabled() and not win.rate.isEnabled()
+
+
+def test_edits_reach_the_running_output_without_apply(win):
+    tick(win, 0)
+    win.start()
+    spin(win, lambda: win.engine.state == RUNNING)
+    freq = win.editor.form.rows["freq"]
+    freq.setFocus()
+    freq.selectAll()
+    QTest.keyClicks(freq, "250")
+    assert win.applied[0].params["freq"] == 100  # half-typed values are not sent
+    QTest.keyClick(freq, Qt.Key.Key_Return)
+    assert win.applied[0].params["freq"] == 250
+    win.editor.level.setValue(3)
+    spin(win, lambda: abs(win.engine.recent(0)[-1000:]).max() > 2.9)
+    win.editor.level.setValue(20)  # over the limit: refused, output unaffected
+    assert "previous settings" in win.error_label.text() and win.applied[0].level == 3
+    win.editor.level.setValue(3)
+    assert not win.error_label.isVisible() and win.engine.state == RUNNING
+
+
+def test_ticking_a_channel_selects_it_for_editing(win):
+    tick(win, 2)
+    assert win.table.currentRow() == 2 and win.editor.heading.text() == "SimMod1/ao2"
+    assert win.editor.enabled_box.isChecked()
+    win.editor.level.setValue(4)
+    assert "4 V" in win.table.item(2, 2).text() and "1 V" in win.table.item(0, 2).text()
+    win.table.setCurrentCell(1, 1)
+    assert not win.editor.enabled_box.isChecked()  # shows that this one is not output
+    win.editor.enabled_box.click()
+    assert win.ticked_names() == ["SimMod1/ao1", "SimMod1/ao2"]
+
+
+def test_wheel_only_changes_a_focused_field(win):
+    box = win.editor.findChild(QDoubleSpinBox)
+    win.activateWindow()
+    spin(win, win.isActiveWindow)
+    win.start_btn.setFocus()
+    before = box.value()
+    for focused in (False, True):
+        if focused:
+            box.setFocus()
+        pos = QPointF(5, 5)
+        win.app.sendEvent(box, QWheelEvent(
+            pos, box.mapToGlobal(pos), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        assert (box.value() != before) == focused
 
 
 SIGNALLED = """

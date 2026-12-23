@@ -75,8 +75,48 @@ def clipped_gaussian_rms(c):
     return math.sqrt(1 - tail - c * math.sqrt(2 / math.pi) * math.exp(-c * c / 2) + c * c * tail)
 
 
+class Ramped:
+    """A number that can be moved to a new value gradually while it is being streamed."""
+
+    def __init__(self, value):
+        self.value, self.ramp = value, np.zeros(0)
+
+    def to(self, value, n):
+        start = self.ramp[0] if len(self.ramp) else self.value
+        self.ramp = np.linspace(start, value, n, endpoint=False)
+        self.value = value
+
+    def read(self, n):
+        """The next ``n`` values, as a plain number if it is not changing."""
+        if not len(self.ramp):
+            return self.value
+        out = np.full(n, self.value, float)
+        part = self.ramp[:n]
+        out[:len(part)] = part
+        self.ramp = self.ramp[n:]
+        return out
+
+
+class Carrier:
+    """Running phase, in cycles, that stays continuous when the frequency changes."""
+
+    def __init__(self, step):
+        self.step, self.cycles = Ramped(step), 0.0  # step: cycles per sample
+
+    def read(self, n):
+        step = self.step.read(n)
+        if np.ndim(step):
+            total = np.cumsum(step)
+            c, end = self.cycles + np.concatenate(([0.0], total[:-1])), total[-1]
+        else:
+            c, end = self.cycles + step * np.arange(n), step * n
+        self.cycles = (self.cycles + end) % 1.0
+        return c
+
+
 class Source:
     label = ""
+    LIVE: tuple = ()  # parameters that retune() can change without starting over
     description = ""  # one or two sentences shown under the waveform type
     PARAMS: tuple = ()
     peak = 1.0
@@ -87,6 +127,9 @@ class Source:
     def read(self, n: int) -> np.ndarray:
         raise NotImplementedError
 
+    def retune(self, new, n):
+        """Take over the LIVE parameters of ``new``, a source of the same type, in ``n`` samples."""
+
 
 class Sine(Source):
     label = "Sine"
@@ -95,17 +138,19 @@ class Sine(Source):
         Param("freq", "Frequency", 100.0, unit="Hz"),
         Param("phase", "Phase", 0.0, lo=-360, hi=360, unit="°"),
     )
+    LIVE = ("freq", "phase")
     rms = 1 / math.sqrt(2)
 
     def __init__(self, fs, freq, phase):
         _check_freq(freq, fs)
-        self.step = freq / fs
-        self.cycles = phase / 360
+        self.carrier, self.phase = Carrier(freq / fs), Ramped(phase / 360)
 
     def read(self, n):
-        y = np.sin(TWO_PI * (self.cycles + self.step * np.arange(n)))
-        self.cycles = (self.cycles + self.step * n) % 1.0
-        return y
+        return np.sin(TWO_PI * (self.carrier.read(n) + self.phase.read(n)))
+
+    def retune(self, new, n):
+        self.carrier.step.to(new.carrier.step.value, n)
+        self.phase.to(new.phase.value, n)
 
 
 class _Noise:
@@ -211,21 +256,24 @@ class NarrowBand(Source):
         Param("bw", "Bandwidth (−3 dB)", 10.0, unit="Hz"),
         CLIP, _seed_param(),
     )
+    LIVE = ("center",)
 
     def __init__(self, fs, center, bw, clip, seed):
         _check_freq(center, fs, "Center frequency")
         _check_band(center - bw / 2, center + bw / 2, fs)
         # Filter at baseband and shift up: stays accurate for very narrow bands.
         self.lp = _LowpassGaussian(fs, bw / 2, 2, _rng(seed))
-        self.step, self.cycles = center / fs, 0.0
+        self.carrier = Carrier(center / fs)
         self.clip = clip
         self.rms = clipped_gaussian_rms(clip) / clip
 
     def read(self, n):
         i, q = self.lp.read(n)
-        a = TWO_PI * (self.cycles + self.step * np.arange(n))
-        self.cycles = (self.cycles + self.step * n) % 1.0
+        a = TWO_PI * self.carrier.read(n)
         return np.clip((i * np.cos(a) - q * np.sin(a)) / self.clip, -1, 1)
+
+    def retune(self, new, n):
+        self.carrier.step.to(new.carrier.step.value, n)
 
 
 class PhaseNoise(Source):
@@ -251,6 +299,7 @@ class PhaseNoise(Source):
               tip="−3 dB width in Hz = ν² / 2π"),
         _seed_param(),
     )
+    LIVE = ("center", "given", "bw", "nu")
     rms = 1 / math.sqrt(2)
 
     def __init__(self, fs, center, given, bw, nu, seed):
@@ -260,18 +309,32 @@ class PhaseNoise(Source):
         if center + nu * nu / TWO_PI / 2 >= fs / 2:
             raise WaveformError("Band extends past half the sample rate")
         self.rng = _rng(seed)
-        self.drift = TWO_PI * center / fs  # Omega dt
-        self.sigma = nu / math.sqrt(fs)  # nu sqrt(dt)
+        self.drift = Ramped(TWO_PI * center / fs)  # Omega dt
+        self.sigma = Ramped(nu / math.sqrt(fs))  # nu sqrt(dt)
         self.x = 0.0
 
     def read(self, n):
-        steps = np.cumsum(self.drift + self.sigma * self.rng.standard_normal(n))
+        steps = np.cumsum(self.drift.read(n) + self.sigma.read(n) * self.rng.standard_normal(n))
         x = self.x + np.concatenate(([0.0], steps[:-1]))
         self.x = (self.x + steps[-1]) % TWO_PI
         return np.cos(x)
 
+    def retune(self, new, n):
+        self.drift.to(new.drift.value, n)
+        self.sigma.to(new.sigma.value, n)
 
-class _Legs(Source):
+
+class _Repeating(Source):
+    """A waveform with an end, at which it repeats or finishes."""
+
+    LIVE = ("repeat",)
+
+    def retune(self, new, n):
+        self.repeat = new.repeat
+        self.done = self.done and not self.repeat
+
+
+class _Legs(_Repeating):
     """Swept sine made of legs ``(f_start, f_end, n_samples)``, optionally then a silent gap."""
 
     def _setup(self, fs, legs, log, repeat, gap=0, reset_phase=False):
@@ -378,7 +441,7 @@ class SineSweep(_Legs):
         self._setup(fs, legs, log, repeat)
 
 
-class _Table(Source):
+class _Table(_Repeating):
     """Plays a precomputed array, looped or once."""
 
     def _setup(self, y, repeat=True):
@@ -617,15 +680,16 @@ class ChannelSignal:
     """One channel in volts: source scaled to level, plus offset, checked against ``limit``."""
 
     def __init__(self, cfg: ChannelConfig, fs: float, limit: float):
+        self.cfg = cfg
         self.source = SOURCES[cfg.waveform](fs, **cfg.params)
         ref = self.source.rms if cfg.level_is_rms else self.source.peak
         if self.source.absolute:
-            self.gain = 1.0
+            gain = 1.0
         else:
-            self.gain = cfg.level / ref if ref else 0.0
-        self.offset, self.limit = cfg.offset, limit
-        self.peak = abs(cfg.offset) + self.gain * self.source.peak
-        self.rms = self.gain * self.source.rms
+            gain = cfg.level / ref if ref else 0.0
+        self.gain, self.offset, self.limit = Ramped(gain), Ramped(cfg.offset), limit
+        self.peak = abs(cfg.offset) + gain * self.source.peak
+        self.rms = gain * self.source.rms
         if self.peak > limit * (1 + 1e-9):
             raise WaveformError(
                 f"Peak of {self.peak:.3g} V exceeds the ±{limit:g} V output limit")
@@ -635,7 +699,27 @@ class ChannelSignal:
         return self.source.done
 
     def read(self, n):
-        return np.clip(self.source.read(n) * self.gain + self.offset, -self.limit, self.limit)
+        y = self.source.read(n) * self.gain.read(n) + self.offset.read(n)
+        return np.clip(y, -self.limit, self.limit)
+
+    def change_to(self, new, n):
+        """Move to the settings of ``new`` within ``n`` samples; returns the signal to go on with.
+
+        The waveform carries on where it is if possible (level, offset and the source's
+        LIVE parameters). Otherwise the new one starts from its beginning, faded in.
+        """
+        if new.cfg == self.cfg:
+            return self
+        if new.cfg.waveform == self.cfg.waveform:
+            changed = {k for k, v in new.cfg.params.items() if v != self.cfg.params[k]}
+            if changed <= set(self.source.LIVE):
+                if changed:
+                    self.source.retune(new.source, n)
+                self.gain.to(new.gain.value, n)
+                self.offset.to(new.offset.value, n)
+                self.cfg = new.cfg
+                return self
+        return Crossfade(self, new, n)
 
 
 class Silence:
@@ -659,14 +743,22 @@ class Program:
         return all(s.done for s in self.signals)
 
     def read(self, n):
+        self.signals = [s.b if isinstance(s, Crossfade) and s.finished else s
+                        for s in self.signals]
         return np.array([s.read(n) for s in self.signals])
+
+    def change(self, new, n):
+        """Move channels to new settings; ``new`` maps channel index to ChannelSignal."""
+        for i, signal_ in new.items():
+            self.signals[i] = self.signals[i].change_to(signal_, n)
 
 
 class Crossfade:
     """Raised-cosine transition from ``a`` to ``b`` over ``n_fade`` samples.
 
-    Used for start (from silence), live changes, and stop (to silence). Being a
-    signal itself it can be faded again before it has finished.
+    Used for start (from silence), changes of waveform, and stop (to silence). Being
+    a signal itself it can be faded again before it has finished. Works on one
+    channel or on all of them.
     """
 
     def __init__(self, a, b, n_fade):
@@ -676,12 +768,20 @@ class Crossfade:
     def done(self):
         return self.b.done
 
+    @property
+    def finished(self):
+        return self.pos >= self.n_fade
+
+    def change_to(self, new, n):
+        self.b = self.b.change_to(new, n)
+        return self
+
     def read(self, n):
         y = self.b.read(n)
         m = min(n, self.n_fade - self.pos)
         if m > 0:
             w = 0.5 - 0.5 * np.cos(np.pi * (self.pos + np.arange(m)) / self.n_fade)
-            y[:, :m] = self.a.read(m) * (1 - w) + y[:, :m] * w
+            y[..., :m] = self.a.read(m) * (1 - w) + y[..., :m] * w
             self.pos += m
         else:
             self.a = None

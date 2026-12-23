@@ -170,6 +170,61 @@ def test_limit_is_enforced():
             make(cls, **bad)
 
 
+def signal_of(waveform=Sine.label, level=1.0, offset=0.0, **params):
+    return ChannelSignal(ChannelConfig(waveform, {**defaults(waveform), **params}, level,
+                                       offset=offset), FS, 10)
+
+
+@pytest.mark.parametrize("n_fade", [0, 300])
+def test_live_frequency_change_keeps_phase_and_amplitude(n_fade):
+    prog = Program([signal_of(freq=100)])
+    a = prog.read(1234)[0]
+    prog.change({0: signal_of(freq=130)}, n_fade)
+    b = np.concatenate([prog.read(n)[0] for n in (100, 150, 3000)])
+    y = np.concatenate((a, b))
+    assert np.abs(np.diff(y)).max() < 2 * np.pi * 130 / FS * 1.01  # no jump
+    cycle_peaks = np.lib.stride_tricks.sliding_window_view(np.abs(y), 51).max(axis=1)
+    assert cycle_peaks.min() > 0.99  # no dip in amplitude
+    assert _freq(b)[2000] == pytest.approx(130, rel=0.01)
+
+
+def test_live_level_change_does_not_restart_the_waveform():
+    kw = dict(waveform=SineSweep.label, rate_lin=100)
+    prog, ref = Program([signal_of(**kw)]), signal_of(**kw)
+    prog.read(5000), ref.read(5000)
+    prog.change({0: signal_of(**kw, level=3, offset=1)}, 200)
+    y, r = prog.read(1000)[0], ref.read(1000)
+    np.testing.assert_allclose(y[200:], 3 * r[200:] + 1, atol=1e-9)
+    assert y[0] == pytest.approx(r[0])
+
+
+def test_live_change_leaves_other_channels_alone():
+    kw = dict(waveform=Random.label, seed=3)
+    prog, ref = Program([signal_of(), signal_of(**kw)]), signal_of(**kw)
+    prog.read(500), ref.read(500)
+    prog.change({0: signal_of(Chirp.label)}, 100)
+    np.testing.assert_array_equal(prog.read(500)[1], ref.read(500))
+
+
+def test_rapid_changes_of_waveform_settle_and_do_not_pile_up():
+    prog = Program([signal_of()])
+    for f1 in range(100, 600, 50):
+        prog.change({0: signal_of(Chirp.label, f1=f1, level=2)}, 400)
+        assert np.abs(prog.read(50)).max() <= 2
+    for _ in range(30):
+        prog.read(500)
+    assert isinstance(prog.signals[0], ChannelSignal)
+    assert prog.signals[0].cfg.params["f1"] == 550
+
+
+def test_repeat_can_be_switched_off_live():
+    prog = Program([signal_of(Chirp.label, period=0.1)])
+    prog.read(1500)
+    prog.change({0: signal_of(Chirp.label, period=0.1, repeat=False)}, 10)
+    y = prog.read(1000)[0]
+    assert y[:500].any() and not y[500:].any() and prog.done
+
+
 def test_crossfade_start_and_stop():
     prog = Program([ChannelSignal(ChannelConfig(level=0, offset=2), FS, 5)])
     up = Crossfade(Silence(1), prog, 100)
