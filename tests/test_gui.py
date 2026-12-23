@@ -1,0 +1,83 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QDeadlineTimer, QEventLoop, Qt
+from PySide6.QtWidgets import QApplication
+
+from pyfungen.daq import SimBackend
+from pyfungen.engine import IDLE, RUNNING
+from pyfungen.gui import MainWindow
+from pyfungen.waveforms import SOURCES
+
+
+@pytest.fixture
+def win():
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow(SimBackend())
+    w.ramp.setValue(0.02)
+    w.latency.setValue(0.1)
+    w.show()
+    w.app = app
+    yield w
+    w.close()
+    assert w.engine.state == IDLE
+
+
+def spin(w, cond, ms=5000):
+    end = QDeadlineTimer(ms)
+    while not cond():
+        assert not end.hasExpired(), "timed out"
+        w.app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+
+
+def tick(w, *rows):
+    for r in rows:
+        w.table.item(r, 0).setCheckState(Qt.CheckState.Checked)
+
+
+def test_run_cycle(win):
+    win.start()
+    assert win.error_label.isVisible()  # nothing ticked
+    tick(win, 0, 1)
+    win.start()
+    spin(win, lambda: win.stop_btn.isEnabled() and win.engine.state == RUNNING)
+    assert not win.error_label.isVisible() and not win.apply_btn.isEnabled()
+    win.editor.level.setValue(2)
+    assert win.apply_btn.isEnabled()
+    win.apply()
+    spin(win, lambda: abs(win.engine.recent(0)).max() > 1.9)
+    first = win.engine._thread
+    win.restart()
+    spin(win, lambda: win.engine._thread is not first and win.engine.state == RUNNING)
+    win.reset()
+    spin(win, lambda: win.engine.state == IDLE and win.start_btn.isEnabled())
+    assert win.backend.zeroed == 3  # two stops and the reset itself
+    assert win.ticked_names() == ["SimMod1/ao0", "SimMod1/ao1"]
+    win.start()
+    spin(win, lambda: win.engine.state == RUNNING)
+    win.close()  # closing while running must zero too
+    assert set(win.backend.level.values()) == {0.0}
+
+
+def test_every_waveform_form_and_preview(win):
+    for label in SOURCES:
+        win.editor.waveform.setCurrentText(label)
+        win._update_preview()
+        assert ("⚠" in win.info.text()) == (label == "Arbitrary (file)")
+    win.editor.waveform.setCurrentText("Sine")
+    win.editor.level.setValue(11)
+    win._update_preview()
+    assert "exceeds" in win.info.text()
+
+
+def test_channels_keep_separate_settings(win):
+    win.editor.waveform.setCurrentText("Chirp")
+    win.table.setCurrentCell(1, 0)
+    assert win.editor.waveform.currentText() == "Sine"
+    win.table.setCurrentCell(0, 0)
+    assert win.editor.waveform.currentText() == "Chirp"
+    tick(win, 1, 2)
+    win.copy_to_ticked()
+    assert [c.waveform for c in win.configs.values()] == ["Chirp"] * 3 + ["Sine"]
