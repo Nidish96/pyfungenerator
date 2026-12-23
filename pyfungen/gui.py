@@ -6,19 +6,20 @@ import copy
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QLocale, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QSpinBox, QSplitter,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 from scipy import signal
 
+from . import theme
 from .engine import HISTORY, IDLE, RUNNING, STARTING, STOPPING, Engine, RunSettings
 from .waveforms import SOURCES, ChannelConfig, ChannelSignal, WaveformError, defaults
 
-STATE_STYLE = {
-    IDLE: ("■", "#6b6b6b"), STARTING: ("…", "#9a6700"),
-    RUNNING: ("▶", "#1a7f37"), STOPPING: ("…", "#9a6700")}
+STATE_STYLE = {  # symbol, theme color
+    IDLE: ("■", "idle"), STARTING: ("…", "busy"),
+    RUNNING: ("▶", "ok"), STOPPING: ("…", "busy")}
 
 
 def float_box(value, lo, hi, unit="", tip="", decimals=4):
@@ -189,28 +190,34 @@ class ChannelEditor(QGroupBox):
 class Plot(pg.PlotWidget):
     """Single trace with a crosshair readout."""
 
-    def __init__(self, title, x, xunit, y, yunit, dark, log_x=False):
-        surface, ink, line = (
-            ("#191919", "#9c9c9c", "#338ced") if dark else ("#ffffff", "#666666", "#257de0"))
-        super().__init__(background=surface)
+    def __init__(self, title, x, xunit, y, yunit, log_x=False):
+        super().__init__()
         self.base_title, self.log_x, self.units = title, log_x, (xunit, yunit)
-        self.ink = ink
-        self.setTitle(title, color=ink, size="10pt")
-        for side, text, unit in (("bottom", x, xunit), ("left", y, yunit)):
-            self.setLabel(side, f"{text} ({unit})", color=ink)
-            self.getAxis(side).setPen(ink)
-            self.getAxis(side).setTextPen(ink)
+        self.ink = theme.LIGHT.ink
+        self.axis_labels = {"bottom": f"{x} ({xunit})", "left": f"{y} ({yunit})"}
+        for side in self.axis_labels:
             self.getAxis(side).enableAutoSIPrefix(False)
         self.showGrid(x=True, y=True, alpha=0.15)
         self.setLogMode(x=log_x)
-        self.curve = self.plot(pen=pg.mkPen(line, width=1))
+        self.curve = self.plot()
         self.curve.setDownsampling(auto=True, method="peak")
         self.curve.setClipToView(True)
-        self.cross = pg.InfiniteLine(angle=90, pen=pg.mkPen(ink, style=Qt.PenStyle.DashLine))
+        self.cross = pg.InfiniteLine(angle=90)
         self.cross.hide()
         self.addItem(self.cross, ignoreBounds=True)
         self.data = np.zeros(0), np.zeros(0)
         self.scene().sigMouseMoved.connect(self._hover)
+
+    def set_theme(self, colors):
+        self.ink = colors.ink
+        self.setBackground(colors.plot)
+        for side, text in self.axis_labels.items():
+            self.setLabel(side, text, color=colors.ink)
+            self.getAxis(side).setPen(colors.ink)
+            self.getAxis(side).setTextPen(colors.ink)
+        self.curve.setPen(pg.mkPen(colors.line, width=1))
+        self.cross.setPen(pg.mkPen(colors.ink, style=Qt.PenStyle.DashLine))
+        self.setTitle(self.base_title, color=self.ink, size="10pt")
 
     def show_data(self, x, y, title):
         self.base_title, self.data = title, (x, y)
@@ -240,8 +247,10 @@ class MainWindow(QMainWindow):
     engine_state = Signal()
     engine_error = Signal(str)
 
-    def __init__(self, backend):
+    def __init__(self, backend, settings=None):
+        """``settings`` is an optional QSettings in which the theme choice is remembered."""
         super().__init__()
+        self.settings = settings
         self.setLocale(QLocale.c())
         self.setWindowTitle(f"cDAQ function generator: {backend.name}")
         self.backend = backend
@@ -255,6 +264,11 @@ class MainWindow(QMainWindow):
         self.after_stop = None  # action to take once the current run has ended
 
         self._build()
+        saved = settings.value("theme") if settings else None
+        self.theme_box.setCurrentText(saved if saved in theme.CHOICES else theme.SYSTEM)
+        self._apply_theme()
+        self.theme_box.currentTextChanged.connect(self._theme_chosen)
+        QApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
         self.preview_timer = QTimer(self, singleShot=True, interval=250)
         self.preview_timer.timeout.connect(self._update_preview)
         self.live_timer = QTimer(self, interval=200)
@@ -279,8 +293,6 @@ class MainWindow(QMainWindow):
             "channels.\nThis does not reset the DAQ device, so other programs are unaffected.")
         self.abort_btn.setToolTip("Drop queued output and go straight to 0 V")
         self.apply_btn.setToolTip("Crossfade the running output to the edited settings")
-        self.start_btn.setStyleSheet("QPushButton:enabled{background:#1a7f37;color:white}")
-        self.stop_btn.setStyleSheet("QPushButton:enabled{background:#b42318;color:white}")
         self.state_label = QLabel()
         bar = QHBoxLayout()
         for b in (self.start_btn, self.stop_btn, self.restart_btn, self.reset_btn,
@@ -289,13 +301,16 @@ class MainWindow(QMainWindow):
             bar.addWidget(b)
         bar.addStretch(1)
         bar.addWidget(self.state_label)
+        self.theme_box = QComboBox()
+        self.theme_box.addItems(theme.CHOICES)
+        bar.addSpacing(12)
+        bar.addWidget(QLabel("Theme"))
+        bar.addWidget(self.theme_box)
         QShortcut(QKeySequence("F5"), self, self.start)
         QShortcut(QKeySequence("Esc"), self, self.stop)
 
         self.error_label = QLabel(wordWrap=True)
         self.error_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.error_label.setStyleSheet(
-            "background:#fdecea;color:#8a1c12;padding:6px;border:1px solid #b42318")
         self.error_label.hide()
 
         self.table = QTableWidget(0, 3)
@@ -342,9 +357,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(out_box)
         lay.addWidget(self.editor, 1)
 
-        dark = QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
-        self.time_plot = Plot("", "Time", "s", "Output", "V", dark)
-        self.psd_plot = Plot("", "Frequency", "Hz", "PSD", "dB re 1 V²/Hz", dark, log_x=True)
+        self.time_plot = Plot("", "Time", "s", "Output", "V")
+        self.psd_plot = Plot("", "Frequency", "Hz", "PSD", "dB re 1 V²/Hz", log_x=True)
         self.window = float_box(0.1, 0.001, HISTORY, "s", decimals=3)
         self.window.valueChanged.connect(self._edited)
         self.info = QLabel(wordWrap=True)
@@ -373,6 +387,28 @@ class MainWindow(QMainWindow):
         lay.addWidget(split, 1)
         self.setCentralWidget(central)
         self.resize(1200, 820)
+
+    # --- theme ---
+
+    def _apply_theme(self):
+        self.colors = c = theme.apply(QApplication.instance(), self.theme_box.currentText())
+        self.error_label.setStyleSheet(f"background:{c.error_bg};color:{c.error_text};"
+                                       f"padding:6px;border:1px solid {c.error_border}")
+        self.centralWidget().setStyleSheet(theme.tick_box_style(c))
+        self.start_btn.setStyleSheet(theme.colored_button_style(c, "#1a7f37"))
+        self.stop_btn.setStyleSheet(theme.colored_button_style(c, "#b42318"))
+        self.time_plot.set_theme(c)
+        self.psd_plot.set_theme(c)
+        self._show_state()
+
+    def _theme_chosen(self, choice):
+        if self.settings:
+            self.settings.setValue("theme", choice)
+        self._apply_theme()
+
+    def _system_theme_changed(self, *_):
+        if self.theme_box.currentText() == theme.SYSTEM:
+            self._apply_theme()
 
     # --- channels ---
 
@@ -511,14 +547,19 @@ class MainWindow(QMainWindow):
 
     # --- feedback ---
 
-    def _state_changed(self):
+    def _show_state(self):
         state = self.engine.state
         symbol, color = STATE_STYLE[state]
         text = f"{symbol} {state}"
         if state == RUNNING:
             text += f" at {self.engine.rate:,.6g} S/s"
         self.state_label.setText(text)
-        self.state_label.setStyleSheet(f"color:{color};font-size:15px;font-weight:bold")
+        self.state_label.setStyleSheet(
+            f"color:{getattr(self.colors, color)};font-size:15px;font-weight:bold")
+
+    def _state_changed(self):
+        state = self.engine.state
+        self._show_state()
         self._update_buttons()
         if state == IDLE:
             self.live_timer.stop()

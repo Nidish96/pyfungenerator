@@ -46,6 +46,9 @@ Level is peak or RMS. Arbitrary waveforms are output directly in volts unless "S
 The task is also cleared and the outputs zeroed when the window is closed, a single-shot waveform
 ends, or an error occurs. If zeroing fails, the GUI says so.
 
+The theme selector at the top right switches between light, dark and the system setting, and is
+remembered. It can be changed while output is running.
+
 ## Sharing the chassis with other programs
 
 The program never resets a device or chassis; it only stops and clears its own tasks. Other

@@ -3,9 +3,10 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QDeadlineTimer, QEventLoop, Qt
+from PySide6.QtCore import QDeadlineTimer, QEventLoop, QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
+from pyfungen import theme
 from pyfungen.daq import SimBackend
 from pyfungen.engine import IDLE, RUNNING
 from pyfungen.gui import MainWindow
@@ -81,3 +82,20 @@ def test_channels_keep_separate_settings(win):
     tick(win, 1, 2)
     win.copy_to_ticked()
     assert [c.waveform for c in win.configs.values()] == ["Chirp"] * 3 + ["Sine"]
+
+
+def test_theme_switches_while_running_and_is_remembered(win, tmp_path):
+    win.settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    tick(win, 0)
+    win.start()
+    spin(win, lambda: win.engine.state == RUNNING)
+    thread = win.engine._thread
+    for name, colors in (("Dark", theme.DARK), ("Light", theme.LIGHT), ("Dark", theme.DARK)):
+        win.theme_box.setCurrentText(name)
+        assert win.app.palette().window().color().name() == colors.window
+        assert win.time_plot.backgroundBrush().color().name() == colors.plot
+        assert colors.ok in win.state_label.styleSheet()
+    assert win.engine._thread is thread and win.engine.state == RUNNING
+    again = MainWindow(SimBackend(), win.settings)
+    assert again.theme_box.currentText() == "Dark" and again.colors is theme.DARK
+    again.close()

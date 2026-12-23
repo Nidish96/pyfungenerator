@@ -17,3 +17,4 @@ pyfungen = "pyfungen.__main__:main"
 
 [tool.setuptools]
 packages = ["pyfungen"]
+package-data = { pyfungen = ["check.svg"] }

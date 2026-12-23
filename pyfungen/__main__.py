@@ -3,7 +3,7 @@ import logging
 import signal
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 
 from .daq import NIBackend, SimBackend
@@ -18,7 +18,8 @@ def main():
     logging.basicConfig(level=logging.WARNING)
 
     app = QApplication(sys.argv[:1])
-    window = MainWindow(SimBackend() if args.sim else NIBackend())
+    window = MainWindow(SimBackend() if args.sim else NIBackend(),
+                        QSettings("pyfungen", "pyfungen"))
     window.show()
     # Ctrl+C in the terminal closes the window normally, so the outputs get zeroed.
     signal.signal(signal.SIGINT, lambda *_: window.close())
