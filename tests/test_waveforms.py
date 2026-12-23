@@ -126,6 +126,15 @@ def test_phase_noise_follows_the_sde():
     np.testing.assert_allclose(make(PhaseNoise, **kw).read(1000), same, atol=1e-9)
 
 
+def test_narrow_band_varies_in_amplitude_but_phase_noise_does_not():
+    def envelope_spread(cls):
+        y = make(cls, center=1000, bw=20, seed=2).read(500_000)
+        env = np.abs(signal.hilbert(y))[1000:-1000]
+        return env.std() / env.mean()
+    assert envelope_spread(NarrowBand) == pytest.approx(0.52, abs=0.05)  # Rayleigh
+    assert envelope_spread(PhaseNoise) < 0.1
+
+
 def test_formula():
     y = make(ArbitraryFormula, expr="where(t < 0.5, 2*t, -1)", length=1).read(10_000)
     assert y[2500] == pytest.approx(0.5) and y[7500] == -1

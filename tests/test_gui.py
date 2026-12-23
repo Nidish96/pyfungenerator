@@ -68,6 +68,7 @@ def test_every_waveform_form_and_preview(win):
     for label in SOURCES:
         win.editor.waveform.setCurrentText(label)
         win._update_preview()
+        assert win.editor.description.text() == SOURCES[label].description != ""
         assert ("⚠" in win.info.text()) == (label == "Arbitrary (file)")
     win.editor.waveform.setCurrentText("Sine")
     win.editor.level.setValue(11)

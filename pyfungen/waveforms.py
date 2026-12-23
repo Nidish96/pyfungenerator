@@ -77,6 +77,7 @@ def clipped_gaussian_rms(c):
 
 class Source:
     label = ""
+    description = ""  # one or two sentences shown under the waveform type
     PARAMS: tuple = ()
     peak = 1.0
     rms = 1.0
@@ -89,6 +90,7 @@ class Source:
 
 class Sine(Source):
     label = "Sine"
+    description = "A single steady frequency."
     PARAMS = (
         Param("freq", "Frequency", 100.0, unit="Hz"),
         Param("phase", "Phase", 0.0, lo=-360, hi=360, unit="°"),
@@ -126,6 +128,7 @@ DIST = Param("dist", "Distribution", "Gaussian", "choice", choices=("Gaussian", 
 
 class Random(Source):
     label = "Random"
+    description = "Broadband white noise, flat up to half the sample rate. Never repeats."
     PARAMS = (DIST, CLIP_IF_GAUSSIAN, _seed_param())
 
     def __init__(self, fs, dist, clip, seed):
@@ -138,6 +141,9 @@ class Random(Source):
 
 class BurstRandom(Source):
     label = "Burst random"
+    description = (
+        "White noise for part of each period, then silence. The noise is new in every "
+        "burst.")
     PARAMS = (
         Param("period", "Period", 1.0, lo=1e-3, hi=1e4, unit="s"),
         Param("burst", "Burst length", 50.0, lo=0.1, hi=100, unit="%",
@@ -197,6 +203,9 @@ class _LowpassGaussian:
 
 class NarrowBand(Source):
     label = "Narrow-band random"
+    description = (
+        "Gaussian noise filtered to a band around the center frequency. Its amplitude "
+        "rises and falls randomly; for constant amplitude use Phase noise.")
     PARAMS = (
         Param("center", "Center frequency", 100.0, unit="Hz"),
         Param("bw", "Bandwidth (−3 dB)", 10.0, unit="Hz"),
@@ -228,6 +237,9 @@ class PhaseNoise(Source):
     """
 
     label = "Phase noise"
+    description = (
+        "cos(x) with dx = Ω dt + ν dW: a sine of constant amplitude whose phase drifts "
+        "randomly. For randomly varying amplitude use Narrow-band random.")
     WIDTH, NU = "−3 dB width", "ν"
     PARAMS = (
         Param("center", "Center frequency Ω/2π", 100.0, unit="Hz"),
@@ -316,6 +328,7 @@ REPEAT = Param("repeat", "Repeat", True, "bool",
 
 class Chirp(_Legs):
     label = "Chirp"
+    description = "A fast frequency sweep, repeated identically every period."
     PARAMS = (
         Param("f0", "Start frequency", 10.0, unit="Hz"),
         Param("f1", "End frequency", 1000.0, unit="Hz"),
@@ -336,6 +349,7 @@ class Chirp(_Legs):
 
 class SineSweep(_Legs):
     label = "Sine sweep"
+    description = "A slow sweep at a set rate, with continuous phase."
     PARAMS = (
         Param("f0", "Start frequency", 10.0, unit="Hz"),
         Param("f1", "End frequency", 1000.0, unit="Hz"),
@@ -388,6 +402,9 @@ class _Table(Source):
 
 class Multisine(_Table):
     label = "Periodic random (multisine)"
+    description = (
+        "A sum of equal-amplitude sines, evenly spaced across a band. Looks random but "
+        "repeats exactly every period.")
     PARAMS = (
         Param("f0", "Lowest frequency", 10.0, unit="Hz"),
         Param("f1", "Highest frequency", 1000.0, unit="Hz"),
@@ -461,6 +478,7 @@ NORMALISE = Param("normalise", "Scale to level", False, "bool",
 
 class ArbitraryFormula(_Table):
     label = "Arbitrary (formula)"
+    description = "Your own formula in t, evaluated over the length below."
     PARAMS = (
         Param("expr", "y(t) =", "sin(2*pi*50*t) + 0.5*sin(2*pi*150*t)", "text",
               tip="t is in seconds. Available: " + ", ".join(sorted(_FUNCS)) + ", pi, e"),
@@ -549,6 +567,7 @@ def _load_text(path):
 
 class ArbitraryFile(_Table):
     label = "Arbitrary (file)"
+    description = "Samples from a CSV, TXT, NPY or WAV file."
     PARAMS = (
         Param("path", "File", "", "file",
               tip="CSV / TXT (one sample per row), NPY or WAV"),
