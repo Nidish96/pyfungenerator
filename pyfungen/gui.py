@@ -160,12 +160,19 @@ class ChannelEditor(QGroupBox):
         self.cfg = None
         self.remembered = {}  # (channel, waveform) -> params
         self.waveform = QComboBox()
-        self.waveform.addItems(SOURCES)
-        self.level = float_box(1, 0, 100, "V")
+        for i, (label, source) in enumerate(SOURCES.items()):
+            self.waveform.addItem(label)
+            # As a paragraph, because Qt only wraps tooltips that are rich text.
+            self.waveform.setItemData(i, f"<p>{source.description}</p>",
+                                      Qt.ItemDataRole.ToolTipRole)
+        self.level = float_box(0, 0, 100, "V")
         self.level_kind = QComboBox()
         self.level_kind.addItems(["peak", "RMS"])
         self.level_kind.setToolTip("For burst random and burst chirp, RMS is that of the burst")
         self.offset = float_box(0, -100, 100, "V")
+        for box in (self.level, self.offset):  # adaptive steps would be tiny around zero
+            box.setStepType(QDoubleSpinBox.StepType.DefaultStepType)
+            box.setSingleStep(0.1)
         level_row = QHBoxLayout()
         level_row.addWidget(self.level, 1)
         level_row.addWidget(self.level_kind)
@@ -176,9 +183,8 @@ class ChannelEditor(QGroupBox):
         head.addWidget(self.enabled_box)
         self.box.addLayout(head)
         top = QFormLayout()
-        self.description = QLabel(wordWrap=True)
         top.addRow("Type", self.waveform)
-        top.addRow(self.description)
+        self.type_label = top.labelForField(self.waveform)
         top.addRow("Level", level_row)
         top.addRow("DC offset", self.offset)
         self.box.addLayout(top)
@@ -207,7 +213,9 @@ class ChannelEditor(QGroupBox):
             self.form.deleteLater()
         self.form = ParamForm(SOURCES[self.cfg.waveform].PARAMS, self.cfg.params)
         self.form.changed.connect(self._params_changed)
-        self.description.setText(SOURCES[self.cfg.waveform].description)
+        tip = self.waveform.currentData(Qt.ItemDataRole.ToolTipRole)
+        self.waveform.setToolTip(tip)
+        self.type_label.setToolTip(tip)
         self.box.insertWidget(2, self.form)
         self.wheel_guard.protect(self)
         self._update_level_enabled()
@@ -734,6 +742,8 @@ class MainWindow(QMainWindow):
             return
         self.info.setText(f"{ch.name}: peak ≤ {sig.peak:.4g} V, "
                           f"level {sig.rms:.4g} V RMS (without offset)")
+        if sig.peak == 0:
+            self.info.setText(f"{ch.name}: level is 0 V. Raise Level to get an output.")
         if self._live_index() is None:
             n = min(max(int(self.window.value() * fs), 32768), 1_000_000)
             self._draw(sig.read(n), fs, ch.name, live=False)

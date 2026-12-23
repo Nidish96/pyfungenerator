@@ -127,7 +127,7 @@ def test_live_update_crossfades(rig):
 def test_single_shot_ends_by_itself(rig):
     backend, engine, errors = rig
     params = {**defaults(ArbitraryFormula.label), "expr": "1+0*t", "length": 0.3, "repeat": False}
-    go(backend, engine, ChannelConfig(ArbitraryFormula.label, params))
+    go(backend, engine, ChannelConfig(ArbitraryFormula.label, params, level=1))
     assert engine.join(5) and not errors
     assert np.hstack(backend.data)[0].sum() == pytest.approx(3000 - 250, abs=2)  # minus fade in
     assert backend.calls == ["close", "zero"]

@@ -72,7 +72,10 @@ def test_every_waveform_form_and_preview(win):
     for label in SOURCES:
         win.editor.waveform.setCurrentText(label)
         win._update_preview()
-        assert win.editor.description.text() == SOURCES[label].description != ""
+        description = SOURCES[label].description
+        assert description and description in win.editor.waveform.toolTip()
+        item = win.editor.waveform.findText(label)
+        assert description in win.editor.waveform.itemData(item, Qt.ItemDataRole.ToolTipRole)
         assert ("⚠" in win.info.text()) == (label == "Arbitrary (file)")
     win.editor.waveform.setCurrentText("Sine")
     win.editor.level.setValue(11)
@@ -144,11 +147,20 @@ def test_ticking_a_channel_selects_it_for_editing(win):
     assert win.table.currentRow() == 2 and win.editor.heading.text() == "SimMod1/ao2"
     assert win.editor.enabled_box.isChecked()
     win.editor.level.setValue(4)
-    assert "4 V" in win.table.item(2, 2).text() and "1 V" in win.table.item(0, 2).text()
+    assert "4 V" in win.table.item(2, 2).text() and "0 V" in win.table.item(0, 2).text()
     win.table.setCurrentCell(1, 1)
     assert not win.editor.enabled_box.isChecked()  # shows that this one is not output
     win.editor.enabled_box.click()
     assert win.ticked_names() == ["SimMod1/ao1", "SimMod1/ao2"]
+
+
+def test_starts_at_zero_level_and_says_so(win):
+    win._update_preview()
+    assert win.editor.level.value() == 0 and "Raise Level" in win.info.text()
+    win.editor.level.stepUp()
+    assert win.editor.level.value() == pytest.approx(0.1)
+    win._update_preview()
+    assert "Raise Level" not in win.info.text()
 
 
 def test_wheel_only_changes_a_focused_field(win):
