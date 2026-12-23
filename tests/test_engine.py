@@ -90,6 +90,20 @@ def test_restart_many_times(rig):
     assert not errors and backend.calls == ["close", "zero"] * 5
 
 
+@pytest.mark.parametrize("block, queue", [(50, 1000), (1000, 2000), (0, 1000)])
+def test_block_size_is_used(rig, block, queue):
+    backend, engine, errors = rig
+    settings = RunSettings(10_000, 0.05, 0.1, block)
+    assert settings.sizes() == (block or 200, queue)
+    go(backend, engine, settings=settings)
+    wait_for(lambda: engine.state == RUNNING)
+    time.sleep(0.3)
+    engine.stop()
+    assert engine.join(5) and not errors
+    assert {d.shape for d in backend.data} == {(2, block or 200)}
+    assert np.abs(np.diff(np.hstack(backend.data))).max() < 0.02
+
+
 def test_abort_is_quick(rig):
     backend, engine, _ = rig
     go(backend, engine, settings=RunSettings(10_000, 5, 1))

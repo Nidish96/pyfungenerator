@@ -22,6 +22,13 @@ class RunSettings:
     rate: float = 10_000.0
     ramp: float = 0.1  # s, fade in / out / between settings
     latency: float = 0.5  # s of signal kept queued ahead of the output
+    block: int = 0  # samples per channel generated and written at a time; 0 = automatic
+
+    def sizes(self):
+        """``(block, queue)`` in samples. The queue always holds at least two blocks."""
+        queue = max(64, round(self.latency * self.rate))
+        block = self.block or queue // 5
+        return block, max(queue, 2 * block)
 
 
 class Engine:
@@ -102,10 +109,10 @@ class Engine:
         errors = []
         output = None
         try:
-            target = max(64, round(self.settings.latency * self.settings.rate))
+            block, target = self.settings.sizes()
             output = self.backend.open(self.channels, self.settings.rate, 2 * target)
             self.rate = output.rate
-            self._stream(output, self._program(configs), target)
+            self._stream(output, self._program(configs), block, target)
         except Exception as exc:
             log.exception("Output failed")
             errors.append(str(exc))
@@ -126,9 +133,9 @@ class Engine:
                 self.on_error("\n".join(errors))
             self._set_state(IDLE)
 
-    def _stream(self, out, program, target):
+    def _stream(self, out, program, block, target):
+        """Strictly serial loop: generate a block, write it, wait for room, repeat."""
         fs = out.rate
-        block = max(8, target // 5)
         n_fade = round(self.settings.ramp * fs)
         silence = Silence(len(self.channels))
         sig = Crossfade(silence, program, n_fade)
@@ -155,7 +162,7 @@ class Engine:
             done = out.generated()
             if done != last:
                 last, moved = done, time.monotonic()
-            elif time.monotonic() - moved > 5 + self.settings.latency:
+            elif time.monotonic() - moved > 5 + target / fs:
                 raise RuntimeError("The output stopped advancing")
 
             if end is None:

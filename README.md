@@ -36,6 +36,9 @@ Level is peak or RMS. Arbitrary waveforms are output directly in volts unless "S
 
 ## Controls
 
+- **Sample rate, block size, buffer**: set before starting. One loop generates a block, writes it,
+  waits for room in the buffer, then does the next. Block size is in samples per channel; Auto is a
+  fifth of the buffer. The buffer always holds at least two blocks, so a large block lengthens it.
 - **Stop** (Esc): ramps to 0 V, waits until the zeros have been generated, stops and clears the
   task, then writes 0 V to the channels that were used. Takes about the buffer time plus the ramp time.
 - **Stop now**: same, without the ramp; queued samples are dropped.

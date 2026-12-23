@@ -99,3 +99,14 @@ def test_theme_switches_while_running_and_is_remembered(win, tmp_path):
     again = MainWindow(SimBackend(), win.settings)
     assert again.theme_box.currentText() == "Dark" and again.colors is theme.DARK
     again.close()
+
+
+def test_rate_and_block_size_reach_the_engine(win):
+    win.rate.setValue(20_000)
+    win.block.setValue(500)
+    assert "Blocks of 500 samples (0.025 s)" in win.timing.text()
+    tick(win, 0)
+    win.start()
+    spin(win, lambda: win.engine.state == RUNNING and len(win.engine._recent))
+    assert win.engine.rate == 20_000 and win.engine._recent[0].shape == (1, 500)
+    assert not win.block.isEnabled() and not win.rate.isEnabled()

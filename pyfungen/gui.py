@@ -340,12 +340,26 @@ class MainWindow(QMainWindow):
                                  tip="Signal queued ahead of the output. Stop and Apply take "
                                      "effect after this delay.\nRaise it if you get underflow "
                                      "errors.")
+        self.block = QSpinBox()
+        self.block.setRange(0, 1_000_000)
+        self.block.setSpecialValueText("Auto")
+        self.block.setSuffix(" samples")
+        self.block.setStepType(QSpinBox.StepType.AdaptiveDecimalStepType)
+        self.block.setToolTip("Samples per channel generated and written at a time.\n"
+                              "Auto (0) is a fifth of the buffer. Very small blocks can cause "
+                              "underflow errors.")
+        self.timing = QLabel(wordWrap=True)
         out_box = QGroupBox("Output")
         form = QFormLayout(out_box)
         form.addRow("Sample rate", self.rate)
         form.addRow("Output limit ±", self.limit)
         form.addRow("Ramp time", self.ramp)
+        form.addRow("Block size", self.block)
         form.addRow("Buffer", self.latency)
+        form.addRow(self.timing)
+        for w in (self.rate, self.ramp, self.block, self.latency):
+            w.valueChanged.connect(self._show_timing)
+        self._show_timing()
 
         self.editor = ChannelEditor()
         self.editor.changed.connect(self._edited)
@@ -473,6 +487,17 @@ class MainWindow(QMainWindow):
                     self.configs[name] = copy.deepcopy(self.configs[source.name])
             self._edited()
 
+    def _run_settings(self):
+        return RunSettings(self.rate.value(), self.ramp.value(), self.latency.value(),
+                           self.block.value())
+
+    def _show_timing(self, *_):
+        s = self._run_settings()
+        block, queue = s.sizes()
+        self.timing.setText(f"Blocks of {block:,} samples ({block / s.rate:.3g} s), "
+                            f"{queue / s.rate:.3g} s queued. "
+                            f"Stop takes about {queue / s.rate + s.ramp:.2g} s.")
+
     def _limit(self, ch):
         return min(self.limit.value(), ch.vmax, -ch.vmin)
 
@@ -497,8 +522,7 @@ class MainWindow(QMainWindow):
             except WaveformError as exc:
                 return self._show_error(f"{ch.name}: {exc}")
         self.running_names, self.applied = [ch.name for ch in chans], configs
-        self.engine.start(chans, configs, limits,
-                          RunSettings(rate, self.ramp.value(), self.latency.value()))
+        self.engine.start(chans, configs, limits, self._run_settings())
 
     def stop(self):
         self.after_stop = None
@@ -580,7 +604,7 @@ class MainWindow(QMainWindow):
                  and [self.configs[n] for n in self.running_names] != self.applied)
         self.apply_btn.setEnabled(dirty)
         # The hardware task is fixed while running; only waveforms can change.
-        for w in (self.rate, self.limit, self.ramp, self.latency):
+        for w in (self.rate, self.limit, self.ramp, self.latency, self.block):
             w.setEnabled(idle)
         for i in range(self.table.rowCount()):
             item = self.table.item(i, 0)
@@ -646,7 +670,8 @@ class MainWindow(QMainWindow):
         self.after_stop = None
         if self.engine.busy:
             self.engine.stop()
-            if not self.engine.join(self.ramp.value() + self.latency.value() + 10):
+            s = self.engine.settings
+            if not self.engine.join(s.ramp + s.sizes()[1] / s.rate + 10):
                 self.engine.stop(fade=False)
                 return self.engine.join(15)
         return True
