@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -110,3 +112,30 @@ def test_rate_and_block_size_reach_the_engine(win):
     spin(win, lambda: win.engine.state == RUNNING and len(win.engine._recent))
     assert win.engine.rate == 20_000 and win.engine._recent[0].shape == (1, 500)
     assert not win.block.isEnabled() and not win.rate.isEnabled()
+
+
+SIGNALLED = """
+import os, signal, sys
+from PySide6.QtCore import Qt, QTimer
+from pyfungen import __main__ as m
+class Backend(m.SimBackend):
+    def zero(self, *a):
+        super().zero(*a); print("zeroed", flush=True)
+class Window(m.MainWindow):
+    def __init__(self, backend, settings):
+        super().__init__(backend)
+        self.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        self.start()
+        QTimer.singleShot(500, lambda: os.kill(os.getpid(), signal.{name}))
+m.SimBackend, m.MainWindow = Backend, Window
+sys.argv = ["pyfungen", "--sim"]
+sys.exit(m.main())
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_signals_zero_the_outputs(name):
+    done = subprocess.run([sys.executable, "-c", SIGNALLED.replace("{name}", name)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "zeroed" in done.stdout, done.stderr

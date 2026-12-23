@@ -6,9 +6,17 @@ A PySide6 GUI that turns NI cDAQ voltage output channels into an arbitrary wavef
 
 Needs Python 3.10+ and the [NI-DAQmx driver](https://www.ni.com/en/support/downloads/drivers/download.ni-daq-mx.html).
 
-    pip install .
-    pyfungen            # or: python -m pyfungen
-    pyfungen --sim      # try it without hardware or driver
+- **Windows:** double-click `run.bat`
+- **Linux:** `./run.sh`
+
+The launcher creates a virtual environment in `.venv`, installs `requirements.txt` into it and starts
+the program. Nothing is installed outside `.venv`. The first start needs internet and takes a few
+minutes; later ones are quick, and packages are updated only when `requirements.txt` changes. To
+start afresh, delete `.venv`.
+
+Add `--sim` (`run.bat --sim`, `./run.sh --sim`) to try it without hardware or driver.
+
+On Debian or Ubuntu you may also need `sudo apt install python3-venv libxcb-cursor0`.
 
 Tick the channels to drive, select a channel to edit its waveform, and press Start.
 All ticked channels run in one task at one sample rate, each with its own waveform.
@@ -68,5 +76,7 @@ Start reports a "resource reserved" error.
 
 ## Tests
 
-    pip install .[test]
-    pytest
+After running the launcher once (on Windows use `.venv\Scripts\python`):
+
+    .venv/bin/python -m pip install pytest
+    .venv/bin/python -m pytest
